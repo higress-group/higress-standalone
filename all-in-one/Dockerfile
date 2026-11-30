@@ -1,14 +1,14 @@
 ARG HUB=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress
 ARG BASE_VERSION=2022-10-27T19-02-22
-ARG CORE_VERSION=2.2.6
-ARG CONSOLE_VERSION=2.2.6
+ARG CORE_VERSION=2.2.7
+ARG CONSOLE_VERSION=2.2.7
 ARG APISERVER_VERSION=0.1.0
-ARG ENVOY_VERSION=2.2.6
-ARG PLUGIN_SERVER_VERSION=2.2.6
-ARG CONTROLLER_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/higress:2.2.6@sha256:7fe8bb4d4a2e83d1ef31c1a7e6dcf86d1a1a0f37c6058b6b662d920ab6d10310
-ARG PILOT_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/pilot:2.2.6@sha256:901ff203f9faa10c50eaf13c44f3e4d12e6b9b5dce381eccb7595207c69ce209
-ARG GATEWAY_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/gateway:2.2.6@sha256:5d0618399fa98b9f4ad3c34b58f084b51624e3cc4eccdde72554b636d16b5da4
-ARG PLUGIN_SERVER_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/plugin-server:2.2.6@sha256:0eb87e59928fc5975f29fc1926ebd138f61f6c23a9e115ea75b42d4803891cd8
+ARG ENVOY_VERSION=2.2.7
+ARG PLUGIN_SERVER_VERSION=2.2.7
+ARG CONTROLLER_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/higress:2.2.7@sha256:2fc0bc801952d418ecc1561fbf346138686a583031cdc433e4b99dcfc64e6387
+ARG PILOT_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/pilot:2.2.7@sha256:137e2031e37ac18754cd20dbc182cbdb63ba1067d7c285533feac3f8f44ddf66
+ARG GATEWAY_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/gateway:2.2.7@sha256:9933a43ebb21ca9fac7ec88819086fecb984c451c184cc518bb3786d85cca0b2
+ARG PLUGIN_SERVER_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/plugin-server:2.2.7@sha256:2faf37b61cc034b1a22030a7c93c90a96aaacc72112d4f332e6e92af7514f1b8
 
 FROM ${HUB}/api-server:${APISERVER_VERSION} AS apiserver
 FROM ${CONTROLLER_IMAGE} AS controller
