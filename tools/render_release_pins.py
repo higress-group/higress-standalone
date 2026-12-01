@@ -28,7 +28,9 @@ def render(root, data):
     }
     dockerfile = root / "all-in-one/Dockerfile"
     contents = dockerfile.read_text()
-    for key, value in {"CORE_VERSION": version, "CONSOLE_VERSION": data["consoleVersion"], "ENVOY_VERSION": version, "PLUGIN_SERVER_VERSION": data["pluginServerVersion"]}.items():
+    if "higress-group/proxy/releases" in contents:
+        raise ValueError("Dockerfile must take envoy from the pinned gateway image instead of downloading it from the proxy releases")
+    for key, value in {"CORE_VERSION": version, "CONSOLE_VERSION": data["consoleVersion"], "PLUGIN_SERVER_VERSION": data["pluginServerVersion"]}.items():
         contents, count = re.subn(r"(?m)^ARG " + key + r"=.*$", "ARG " + key + "=" + value, contents, count=1)
         if count != 1: raise ValueError("missing Dockerfile " + key)
     for key, value in image_refs.items():

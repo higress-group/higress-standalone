@@ -151,6 +151,11 @@ jobs:
           else
             cat "$lookup" >&2; echo "deterministic branch lookup failed" >&2; exit 1
           fi
+          # The deterministic base can predate fixes that already landed on
+          # main (for example the envoy download hard fail). Restore the pinned
+          # files from the triggering commit so that the release branch carries
+          # the rendered pins only and never reverts unrelated main fixes.
+          git checkout "$GITHUB_SHA" -- all-in-one/Dockerfile compose/.env bin/configure.sh all-in-one/scripts/start-controller.sh
           python3 tools/render_release_pins.py --input /tmp/render.json
           git diff --check
           git config user.name "higress-standalone-release-bot"; git config user.email "release-bot@higress.io"
