@@ -80,8 +80,10 @@ func NewFileREST(
 		attrFunc:       attrFunc,
 		dirWatcher:     watcher,
 		fileWatchers:   make(map[string]*fileWatch, 10),
+		shutdownCh:     make(chan struct{}),
 	}
 	if err := f.startDirWatcher(); err != nil {
+		f.Destroy()
 		return nil, err
 	}
 	return f, nil
@@ -104,6 +106,11 @@ type fileREST struct {
 	fileWatchers            map[string]*fileWatch
 	fileWatchersMutex       sync.RWMutex
 
+	shutdownCh        chan struct{}
+	workerMu          sync.Mutex
+	backgroundWorkers sync.WaitGroup
+	shuttingDown      bool
+
 	newFunc     func() runtime.Object
 	newListFunc func() runtime.Object
 	attrFunc    storage.AttrFunc
@@ -114,8 +121,87 @@ func (f *fileREST) GetSingularName() string {
 }
 
 func (f *fileREST) Destroy() {
-	if f.dirWatcher != nil {
-		_ = f.dirWatcher.Close()
+	f.workerMu.Lock()
+	if !f.shuttingDown {
+		f.shuttingDown = true
+		close(f.shutdownCh)
+		if f.fileChangeProcessTicker != nil {
+			f.fileChangeProcessTicker.Stop()
+		}
+		if f.dirWatcher != nil {
+			_ = f.dirWatcher.Close()
+		}
+	}
+	f.workerMu.Unlock()
+
+	// No new workers can be added after shuttingDown is set under workerMu.
+	// Waiting outside the lock lets existing workers finish their shutdown path.
+	f.backgroundWorkers.Wait()
+}
+
+func (f *fileREST) startBackgroundWorker(worker func()) bool {
+	f.workerMu.Lock()
+	if f.shuttingDown {
+		f.workerMu.Unlock()
+		return false
+	}
+	f.backgroundWorkers.Add(1)
+	f.workerMu.Unlock()
+
+	go func() {
+		defer f.backgroundWorkers.Done()
+		worker()
+	}()
+	return true
+}
+
+func (f *fileREST) startTickerWorker(ticker *time.Ticker, onTick func()) bool {
+	return f.startBackgroundWorker(func() {
+		for {
+			select {
+			case <-f.shutdownCh:
+				return
+			case <-ticker.C:
+				// If shutdown and a tick become ready together, prefer shutdown
+				// over starting another callback.
+				select {
+				case <-f.shutdownCh:
+					return
+				default:
+				}
+				onTick()
+			}
+		}
+	})
+}
+
+func (f *fileREST) startDirWatcherWorker() bool {
+	return f.startBackgroundWorker(func() {
+		for {
+			select {
+			case <-f.shutdownCh:
+				return
+			case event, ok := <-f.dirWatcher.Events:
+				if !ok {
+					return
+				}
+				f.processDirWatcherEvents(event)
+			case err, ok := <-f.dirWatcher.Errors:
+				if !ok {
+					return
+				}
+				klog.Errorf("error received from watcher: %v", err)
+			}
+		}
+	})
+}
+
+func (f *fileREST) sendWatcherEvent(ch chan watch.Event, ev watch.Event) bool {
+	select {
+	case <-f.shutdownCh:
+		return false
+	case ch <- ev:
+		return true
 	}
 }
 
@@ -135,32 +221,18 @@ func (f *fileREST) startDirWatcher() error {
 	}
 
 	if f.fileChangeProcessTicker == nil {
-		f.fileChangeProcessTicker = time.NewTicker(fileChangeProcessInterval)
+		ticker := time.NewTicker(fileChangeProcessInterval)
+		f.fileChangeProcessTicker = ticker
 		f.pendingFileChanges = make(map[string]time.Time)
-		go func(f *fileREST) {
-			for {
-				<-f.fileChangeProcessTicker.C
-				f.fileChangeProcessTickerFunc()
-			}
-		}(f)
+		if !f.startTickerWorker(ticker, f.fileChangeProcessTickerFunc) {
+			ticker.Stop()
+			return fmt.Errorf("file REST is shutting down")
+		}
 	}
 
-	go func() {
-		for {
-			select {
-			case event, ok := <-f.dirWatcher.Events:
-				if !ok {
-					return
-				}
-				f.processDirWatcherEvents(event)
-			case err, ok := <-f.dirWatcher.Errors:
-				if !ok {
-					return
-				}
-				klog.Errorf("error received from watcher: %v", err)
-			}
-		}
-	}()
+	if !f.startDirWatcherWorker() {
+		return fmt.Errorf("file REST is shutting down")
+	}
 	return nil
 }
 
@@ -228,7 +300,9 @@ func (f *fileREST) notifyWatchers(ev watch.Event) {
 	accessor, _ := meta.Accessor(ev.Object)
 	klog.Infof("event %s %s %s/%s count(watcher)=%d", ev.Type, ev.Object.GetObjectKind(), accessor.GetNamespace(), accessor.GetName(), len(f.fileWatchers))
 	for _, w := range f.fileWatchers {
-		w.ch <- ev
+		if !f.sendWatcherEvent(w.ch, ev) {
+			return
+		}
 	}
 }
 
@@ -655,23 +729,45 @@ func (f *fileREST) Watch(ctx context.Context, options *metainternalversion.ListO
 		return nil, err
 	}
 
-	go func() {
+	if !f.startBackgroundWorker(func() {
 		danger := reflect.ValueOf(list).Elem()
 		items := danger.FieldByName("Items")
 
 		for i := 0; i < items.Len(); i++ {
-			fw.ch <- watch.Event{
+			ev := watch.Event{
 				Type:   watch.Added,
 				Object: listItemToRuntimeObject(items.Index(i)),
 			}
+			if !f.sendWatcherEvent(fw.ch, ev) {
+				return
+			}
 		}
-	}()
+	}) {
+		return nil, fmt.Errorf("file REST is shutting down")
+	}
 
-	f.fileWatchersMutex.Lock()
-	f.fileWatchers[fw.id] = fw
-	f.fileWatchersMutex.Unlock()
+	if !f.registerFileWatcher(fw) {
+		return nil, fmt.Errorf("file REST is shutting down")
+	}
 
 	return fw, nil
+}
+
+func (f *fileREST) registerFileWatcher(fw *fileWatch) bool {
+	// Acquire fileWatchersMutex before workerMu. notifyWatchers may hold the
+	// read lock while waiting for a watcher channel; Destroy must be able to
+	// acquire workerMu and close shutdownCh to release that send.
+	f.fileWatchersMutex.Lock()
+	defer f.fileWatchersMutex.Unlock()
+
+	f.workerMu.Lock()
+	defer f.workerMu.Unlock()
+	if f.shuttingDown {
+		return false
+	}
+
+	f.fileWatchers[fw.id] = fw
+	return true
 }
 
 func (f *fileREST) predicateFunc(label labels.Selector, field fields.Selector) storage.SelectionPredicate {
